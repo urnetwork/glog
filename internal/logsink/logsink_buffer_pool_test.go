@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/glog/internal/logsink"
+	"github.com/urnetwork/glog/v2026/internal/logsink"
 )
 
 // A text sink whose Emit waits at a barrier, so every line of a burst holds its
