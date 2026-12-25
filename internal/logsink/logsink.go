@@ -167,8 +167,65 @@ type Text interface {
 	Emit(*Meta, []byte) (n int, err error)
 }
 
-// bufs is a pool of *bytes.Buffer used in formatting log entries.
-var bufs sync.Pool // Pool of *bytes.Buffer.
+// The most formatting buffers the package keeps for later lines, and the
+// largest a kept buffer may be. These are fixed limits of the process's one
+// logger, the same on every platform: what the buffers keep between lines is
+// at most their product, 32 KiB.
+const (
+	pooledBufferCount     = 8
+	pooledBufferByteCount = 4 * 1024
+)
+
+// bufs keeps the buffers that format log entries for reuse. Safe for
+// concurrent use.
+var bufs bufferPool
+
+// A bounded free list of formatting buffers. It keeps at most
+// pooledBufferCount buffers, none larger than pooledBufferByteCount, however
+// many goroutines log at once and however long their lines. A line that finds
+// none kept formats into a new buffer, and a buffer a long line grew past the
+// limit is left to the collector after the line. A sync.Pool kept every buffer
+// returned to it until two collections: a burst of stack dumps (lines of
+// MaxLogMessageLen) logged by 64 goroutines at once left about 2 MiB pooled.
+type bufferPool struct {
+	stateLock sync.Mutex
+	buffers   [pooledBufferCount]*bytes.Buffer
+	count     int
+}
+
+// A kept buffer, emptied, else a new one.
+func (self *bufferPool) get() *bytes.Buffer {
+	buf := func() *bytes.Buffer {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if self.count == 0 {
+			return nil
+		}
+		self.count -= 1
+		buf := self.buffers[self.count]
+		self.buffers[self.count] = nil
+		return buf
+	}()
+	if buf == nil {
+		return bytes.NewBuffer(nil)
+	}
+	buf.Reset()
+	return buf
+}
+
+// Keeps buf for a later line, unless it grew past pooledBufferByteCount or
+// pooledBufferCount are already kept. buf must not be used after.
+func (self *bufferPool) put(buf *bytes.Buffer) {
+	if pooledBufferByteCount < buf.Cap() {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.count < len(self.buffers) {
+		self.buffers[self.count] = buf
+		self.count += 1
+	}
+}
 
 // textPrintf formats a text log entry and emits it to all specified Text sinks.
 //
@@ -191,15 +248,7 @@ func textPrintf(m *Meta, textSinks []Text, format string, args ...any) (n int, e
 		return 0, nil // No TextSinks specified; don't bother formatting.
 	}
 
-	bufi := bufs.Get()
-	var buf *bytes.Buffer
-	if bufi == nil {
-		buf = bytes.NewBuffer(nil)
-		bufi = buf
-	} else {
-		buf = bufi.(*bytes.Buffer)
-		buf.Reset()
-	}
+	buf := bufs.get()
 
 	// Lmmdd hh:mm:ss.uuuuuu PID/GID file:line]
 	//
@@ -271,7 +320,7 @@ func textPrintf(m *Meta, textSinks []Text, format string, args ...any) (n int, e
 			msg:  buf.Bytes()[msgStart:msgEnd],
 		})
 	} else {
-		bufs.Put(bufi)
+		bufs.put(buf)
 	}
 	return n, err
 }

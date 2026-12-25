@@ -206,7 +206,7 @@ func logf(depth int, severity logsink.Severity, verbose bool, stack stack, forma
 // at the given depth in the current goroutine's stack.
 func ctxlogf(ctx context.Context, depth int, severity logsink.Severity, verbose bool, stack stack, format string, args ...any) {
 	now := timeNow()
-	_, file, line, ok := runtime.Caller(depth + 1)
+	file, line, ok := callerFileLine(depth + 1)
 	if !ok {
 		file = "???"
 		line = 1
